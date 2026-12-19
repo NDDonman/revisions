@@ -2,7 +2,7 @@
 
 All notable changes to the "revisions" extension will be documented in this file.
 
-## [Unreleased]
+## [0.6.0] - 2026-12-19
 
 ### Fixed
 
@@ -19,6 +19,4 @@ All notable changes to the "revisions" extension will be documented in this file
 - A snapshot taken on save is confirmed briefly in the status bar instead of with a notification.
 - The first snapshot of a file is now a regular revision, so it can be named and has a timestamp. The separate "Base Version" entry is gone.
 
-## [Released]
-
-- Initial release : 9/25/2024
+## Initial release - 2024-09-25

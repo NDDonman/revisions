@@ -4,13 +4,12 @@
   "description": "Code revision history and restoration for VS Code",
   "publisher": "Rewalnerski-kdbvr",
   "icon": "icon.png",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "engines": {
     "vscode": "^1.93.0"
   },
   "categories": [
-    "Other",
-    "AI"
+    "Other"
   ],
   "activationEvents": [
     "onStartupFinished"
