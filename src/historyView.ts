@@ -34,9 +34,11 @@ function revisionRow(revision: Revision, index: number): string {
                     <span class="timestamp">${escapeHtml(new Date(revision.timestamp).toLocaleString())}</span>
                 </div>
                 <div class="actions">
-                    <button data-action="compare">Compare</button>
-                    <button data-action="restore">Open New Tab</button>
-                    <button data-action="restoreInplace">Restore Here</button>
+                    <button data-action="compare" title="Compare this revision with the current file">Compare</button>
+                    <button class="secondary" data-action="compareWith" title="Compare this revision with another revision">Compare With&hellip;</button>
+                    <button class="secondary" data-action="restore" title="Open this revision in a new tab">Open New Tab</button>
+                    <button class="secondary" data-action="restoreInplace" title="Replace the file's content with this revision">Restore Here</button>
+                    <button class="secondary" data-action="delete" title="Delete this revision">Delete</button>
                 </div>
             </li>`;
 }
@@ -117,6 +119,7 @@ export function getHistoryHtml(fileName: string, revisions: Revision[], nonce: s
         .info { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
         .name-display, .name-edit, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
         .name { font-size: 1.1em; font-weight: 600; overflow-wrap: anywhere; }
+        .empty { color: var(--vscode-descriptionForeground); margin-top: 16px; }
         .number, .timestamp { color: var(--vscode-descriptionForeground); font-size: 0.9em; }
     </style>
 </head>
@@ -124,6 +127,7 @@ export function getHistoryHtml(fileName: string, revisions: Revision[], nonce: s
     <main>
         <h1>Revisions for ${escapeHtml(baseName(fileName))}</h1>
         <button class="secondary" data-action="cleanup">Clean Up Old Revisions</button>
+        ${revisions.length === 0 ? '<p class="empty">This file has no revisions.</p>' : ''}
         <ul class="revisions">${revisions.map(revisionRow).join('')}
         </ul>
     </main>

@@ -182,6 +182,48 @@ suite('RevisionStore', () => {
         assert.strictEqual(await store.rename(FILE, 'no-such-revision', 'name'), false);
     });
 
+    test('deletes one revision and leaves the others intact', async () => {
+        const first = await store.addSnapshot(FILE, 'first');
+        const second = await store.addSnapshot(FILE, 'second');
+        const third = await store.addSnapshot(FILE, 'third');
+
+        assert.strictEqual(await store.delete(FILE, second.revision.id), true);
+
+        const revisions = await store.list(FILE);
+        assert.deepStrictEqual(revisions.map(revision => revision.id), [first.revision.id, third.revision.id]);
+        assert.strictEqual(await store.getContent(FILE, first.revision.id), 'first');
+        assert.strictEqual(await store.getContent(FILE, third.revision.id), 'third');
+        assert.strictEqual((await blobFiles(root)).length, 2);
+        await assert.rejects(store.getContent(FILE, second.revision.id), /no longer exists/);
+    });
+
+    test('deleting a revision keeps content another revision still uses', async () => {
+        const first = await store.addSnapshot(FILE, 'A');
+        await store.addSnapshot(FILE, 'B');
+        const third = await store.addSnapshot(FILE, 'A');
+
+        await store.delete(FILE, first.revision.id);
+
+        assert.strictEqual(await store.getContent(FILE, third.revision.id), 'A');
+    });
+
+    test('deleting the last revision removes the file from the store', async () => {
+        const { revision } = await store.addSnapshot(FILE, 'only');
+
+        assert.strictEqual(await store.delete(FILE, revision.id), true);
+
+        assert.deepStrictEqual(await store.list(FILE), []);
+        assert.deepStrictEqual(await fs.readdir(root), []);
+    });
+
+    test('deleting a revision that does not exist changes nothing', async () => {
+        await store.addSnapshot(FILE, 'content');
+
+        assert.strictEqual(await store.delete(FILE, 'no-such-revision'), false);
+        assert.strictEqual(await store.delete(OTHER_FILE, 'no-such-revision'), false);
+        assert.strictEqual((await store.list(FILE)).length, 1);
+    });
+
     test('history survives a restart', async () => {
         const { revision } = await store.addSnapshot(FILE, 'persisted', { name: 'checkpoint' });
 

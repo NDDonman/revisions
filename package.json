@@ -25,6 +25,28 @@
           "minimum": 1,
           "maximum": 1000,
           "description": "Maximum number of revisions to store per file"
+        },
+        "revisions.autoSnapshotOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Take a snapshot of a file every time it is saved. When off, snapshots are only taken with the Create Snapshot command."
+        },
+        "revisions.exclude": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "**/node_modules/**",
+            "**/.git/**"
+          ],
+          "description": "Glob patterns of files that are not snapshotted on save. You can still snapshot them with the Create Snapshot command."
+        },
+        "revisions.retentionDays": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "description": "Automatically remove revisions older than this many days. 0 keeps revisions until the per-file limit is reached."
         }
       }
     },

@@ -90,9 +90,14 @@ suite('History view', () => {
         assert.ok(html.includes('<span class="name">Revision 1</span>'));
         assert.ok(html.includes('<span class="name">Checkpoint</span>'));
         assert.ok(html.includes('<span class="number">(#2)</span>'));
-        for (const action of ['compare', 'restore', 'restoreInplace']) {
+        for (const action of ['compare', 'compareWith', 'restore', 'restoreInplace', 'delete']) {
             assert.strictEqual(html.split(`data-action="${action}"`).length - 1, 2);
         }
+    });
+
+    test('says so when a file has no revisions', () => {
+        assert.ok(getHistoryHtml('/tmp/app.ts', [], NONCE).includes('This file has no revisions.'));
+        assert.ok(!getHistoryHtml('/tmp/app.ts', [revision()], NONCE).includes('This file has no revisions.'));
     });
 
     test('the panel script is valid JavaScript and contains no user data', () => {
