@@ -3,3 +3,8 @@ dist
 node_modules
 .vscode-test/
 *.vsix
+
+# Local AI tooling (CodeGraph / Claude Code)
+.codegraph/
+.claude/
+.mcp.json
