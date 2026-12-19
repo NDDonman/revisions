@@ -1,30 +1,19 @@
+import * as path from 'path';
 import * as vscode from 'vscode';
-import { diff_match_patch } from 'diff-match-patch';
 import { getMaxRevisionsPerFile, onConfigChange } from './configuration';
-
-interface Revision {
-    diff: string;
-    timestamp: number;
-    name?: string;
-}
-
-interface FileRevisions {
-    [fileName: string]: {
-        baseContent: string;
-        revisions: Revision[];
-    };
-}
+import { LegacyFileRevisions, migrateLegacyRevisions } from './legacyMigration';
+import { Revision, RevisionStore } from './revisionStore';
 
 type WebViewMessage = {
     command: 'compare' | 'restore' | 'cleanup' | 'restoreInplace' | 'rename';
-    revisionIndex?: number;
+    revisionId?: string;
     name?: string;
 };
 
 const MAX_FILE_SIZE = 1024 * 1024; // 1MB this is the max limit for revision file updates will come in version 6.0 for bigger file size
 
-let globalRevisions: FileRevisions = {};
-const dmp = new diff_match_patch();
+// Where revisions were kept up to version 0.5.1, before they moved to files on disk.
+const LEGACY_STATE_KEY = 'revisions';
 
 // Helper function to escape HTML entities and prevent XSS
 function escapeHtml(unsafe: string): string {
@@ -46,18 +35,19 @@ function handleError(error: unknown, context: string): void {
     }
 }
 
-export function activate(context: vscode.ExtensionContext) {
-    console.log('Revisions extension is now active!');
+export async function activate(context: vscode.ExtensionContext) {
+    const store = new RevisionStore(path.join(context.globalStorageUri.fsPath, 'history'));
 
-    // Load existing revisions from globalState
-    globalRevisions = context.globalState.get<FileRevisions>('revisions', {});
-    console.log('Initial globalRevisions:', JSON.stringify(globalRevisions));
+    await migrateLegacyState(context, store);
 
     // Trim revisions on activation and configuration change
-    trimRevisionsToMax();
-    onConfigChange(context, trimRevisionsToMax);
+    const trimToMax = () => {
+        store.trimAll(getMaxRevisionsPerFile()).catch((error: unknown) => handleError(error, 'trimming revisions'));
+    };
+    trimToMax();
+    onConfigChange(context, trimToMax);
 
-    let createSnapshot = vscode.commands.registerCommand('revisions.createSnapshot', async () => {
+    const createSnapshot = vscode.commands.registerCommand('revisions.createSnapshot', async () => {
         const editor = vscode.window.activeTextEditor;
         if (editor) {
             const name = await vscode.window.showInputBox({
@@ -65,41 +55,46 @@ export function activate(context: vscode.ExtensionContext) {
                 placeHolder: 'e.g., "Before refactoring", "Working version"'
             });
             // name will be undefined if cancelled, empty string if submitted empty
-            createSnapshotForFile(editor.document, context, name || undefined);
+            await createSnapshotForFile(editor.document, store, { name: name || undefined, manual: true });
         } else {
             vscode.window.showErrorMessage('No active text editor');
         }
     });
 
-    let viewHistory = vscode.commands.registerCommand('revisions.viewHistory', () => {
+    const viewHistory = vscode.commands.registerCommand('revisions.viewHistory', async () => {
         const editor = vscode.window.activeTextEditor;
-        if (editor) {
-            const fileName = editor.document.fileName;
-            if (globalRevisions[fileName]) {
-                const panel = vscode.window.createWebviewPanel(
-                    'revisionsHistory',
-                    'Revisions History',
-                    vscode.ViewColumn.Beside,
-                    {
-                        enableScripts: true
-                    }
-                );
-                panel.webview.html = getWebviewContent(fileName, globalRevisions[fileName]);
-                panel.webview.onDidReceiveMessage(
-                    message => handleWebviewMessage(message, fileName, editor, panel, context),
-                    undefined,
-                    context.subscriptions
-                );
-            } else {
-                vscode.window.showInformationMessage('No revisions found for this file');
-            }
-        } else {
+        if (!editor) {
             vscode.window.showErrorMessage('No active text editor');
+            return;
+        }
+        try {
+            const fileName = editor.document.fileName;
+            const revisions = await store.list(fileName);
+            if (revisions.length === 0) {
+                vscode.window.showInformationMessage('No revisions found for this file');
+                return;
+            }
+            const panel = vscode.window.createWebviewPanel(
+                'revisionsHistory',
+                'Revisions History',
+                vscode.ViewColumn.Beside,
+                {
+                    enableScripts: true
+                }
+            );
+            panel.webview.html = getWebviewContent(fileName, revisions);
+            panel.webview.onDidReceiveMessage(
+                message => handleWebviewMessage(message, fileName, editor, panel, store),
+                undefined,
+                context.subscriptions
+            );
+        } catch (error: unknown) {
+            handleError(error, 'viewing history');
         }
     });
 
-    let cleanupRevisions = vscode.commands.registerCommand('revisions.cleanupRevisions', () => {
-        vscode.window.showInputBox({
+    const cleanupRevisions = vscode.commands.registerCommand('revisions.cleanupRevisions', async () => {
+        const daysString = await vscode.window.showInputBox({
             prompt: "Remove revisions older than how many days?",
             placeHolder: "Enter number of days",
             validateInput: (value: string) => {
@@ -108,107 +103,111 @@ export function activate(context: vscode.ExtensionContext) {
                 }
                 return null;
             }
-        }).then(daysString => {
-            if (daysString) {
-                const days = parseInt(daysString);
-                vscode.window.showWarningMessage(`Are you sure you want to remove revisions older than ${days} days?`, 'Yes', 'No')
-                    .then(choice => {
-                        if (choice === 'Yes') {
-                            const cleanedUp = cleanupOldRevisions(days);
-                            vscode.window.showInformationMessage(`Cleaned up ${cleanedUp} old revisions.`);
-                            updateGlobalState(context);
-                        }
-                    });
-            }
         });
+        if (!daysString) {
+            return;
+        }
+        const days = parseInt(daysString, 10);
+        const choice = await vscode.window.showWarningMessage(`Are you sure you want to remove revisions older than ${days} days?`, 'Yes', 'No');
+        if (choice !== 'Yes') {
+            return;
+        }
+        try {
+            const cleanedUp = await store.cleanupOlderThan(Date.now() - (days * 24 * 60 * 60 * 1000));
+            vscode.window.showInformationMessage(`Cleaned up ${cleanedUp} old revisions.`);
+        } catch (error: unknown) {
+            handleError(error, 'cleaning up revisions');
+        }
     });
 
     // Set up automatic snapshot creation on file save
-    vscode.workspace.onDidSaveTextDocument(document => {
-        console.log('File saved:', document.fileName);
-        createSnapshotForFile(document, context);
-    });
+    const onSave = vscode.workspace.onDidSaveTextDocument(document => createSnapshotForFile(document, store));
 
-    context.subscriptions.push(createSnapshot, viewHistory, cleanupRevisions);
+    context.subscriptions.push(createSnapshot, viewHistory, cleanupRevisions, onSave);
 }
 
-async function createSnapshotForFile(document: vscode.TextDocument, context: vscode.ExtensionContext, name?: string) {
+/**
+ * Moves revisions saved by version 0.5.1 and earlier out of global state and
+ * into the store. The old copy is removed only once the move has succeeded.
+ */
+async function migrateLegacyState(context: vscode.ExtensionContext, store: RevisionStore): Promise<void> {
+    const legacy = context.globalState.get<LegacyFileRevisions>(LEGACY_STATE_KEY);
+    if (!legacy || Object.keys(legacy).length === 0) {
+        return;
+    }
+    try {
+        await migrateLegacyRevisions(legacy, store);
+        await context.globalState.update(LEGACY_STATE_KEY, undefined);
+    } catch (error: unknown) {
+        handleError(error, 'migrating existing revisions');
+    }
+}
+
+async function createSnapshotForFile(document: vscode.TextDocument, store: RevisionStore, options: { name?: string; manual?: boolean } = {}) {
     try {
         const fileName = document.fileName;
         const content = document.getText();
 
         if (content.length > MAX_FILE_SIZE) {
-            console.warn(`File ${fileName} is too large for efficient diffing. Consider alternative approach.`);
+            console.warn(`File ${fileName} is too large to snapshot.`);
             return;
         }
 
-        if (!globalRevisions[fileName]) {
-            globalRevisions[fileName] = {
-                baseContent: content,
-                revisions: []
-            };
-        } else {
-            const lastContent = getContentAtRevision(fileName, globalRevisions[fileName].revisions.length - 1);
-            const diff = dmp.diff_main(lastContent, content);
-            dmp.diff_cleanupSemantic(diff);
-            const patchText = dmp.patch_toText(dmp.patch_make(diff));
+        const { created } = await store.addSnapshot(fileName, content, {
+            name: options.name,
+            maxRevisions: getMaxRevisionsPerFile()
+        });
 
-            const revision: Revision = {
-                diff: patchText,
-                timestamp: Date.now()
-            };
-            if (name) {
-                revision.name = name;
-            }
-            globalRevisions[fileName].revisions.push(revision);
-
-            const maxRevisions = getMaxRevisionsPerFile();
-            if (globalRevisions[fileName].revisions.length > maxRevisions) {
-                globalRevisions[fileName].revisions = globalRevisions[fileName].revisions.slice(-maxRevisions);
-            }
+        if (created) {
+            vscode.window.showInformationMessage(`Snapshot created for ${fileName}`);
+        } else if (options.manual) {
+            vscode.window.showInformationMessage('No changes since the last snapshot');
         }
-
-        await updateGlobalState(context);
-
-        console.log(`Snapshot created for ${fileName}. Current revisions:`, JSON.stringify(globalRevisions[fileName]));
-        vscode.window.showInformationMessage(`Snapshot created for ${fileName}`);
     } catch (error: unknown) {
         handleError(error, 'creating snapshot');
     }
 }
 
-function handleWebviewMessage(message: WebViewMessage, fileName: string, editor: vscode.TextEditor, panel: vscode.WebviewPanel, context: vscode.ExtensionContext) {
+function handleWebviewMessage(message: WebViewMessage, fileName: string, editor: vscode.TextEditor, panel: vscode.WebviewPanel, store: RevisionStore) {
     switch (message.command) {
         case 'compare':
-            if (message.revisionIndex !== undefined) {
-                compareRevisions(fileName, message.revisionIndex, editor);
+            if (message.revisionId !== undefined) {
+                compareRevisions(store, fileName, message.revisionId, editor);
             }
             break;
         case 'restore':
-            if (message.revisionIndex !== undefined) {
-                restoreRevision(fileName, message.revisionIndex, editor);
+            if (message.revisionId !== undefined) {
+                restoreRevision(store, fileName, message.revisionId, editor);
             }
             break;
         case 'restoreInplace':
-            if (message.revisionIndex !== undefined) {
-                restoreRevisionInplace(fileName, message.revisionIndex, editor);
+            if (message.revisionId !== undefined) {
+                restoreRevisionInplace(store, fileName, message.revisionId, editor);
             }
             break;
         case 'cleanup':
             vscode.commands.executeCommand('revisions.cleanupRevisions');
             break;
         case 'rename':
-            if (message.revisionIndex !== undefined && message.name !== undefined) {
-                renameRevision(fileName, message.revisionIndex, message.name, context, panel);
+            if (message.revisionId !== undefined && message.name !== undefined) {
+                renameRevision(store, fileName, message.revisionId, message.name, panel);
             }
             break;
     }
 }
 
-async function compareRevisions(fileName: string, revisionIndex: number, editor: vscode.TextEditor) {
+/** The name shown for a revision: its own name, or its position in the history. */
+async function describeRevision(store: RevisionStore, fileName: string, revisionId: string): Promise<string> {
+    const revisions = await store.list(fileName);
+    const index = revisions.findIndex(revision => revision.id === revisionId);
+    return revisions[index]?.name ?? `Revision ${index + 1}`;
+}
+
+async function compareRevisions(store: RevisionStore, fileName: string, revisionId: string, editor: vscode.TextEditor) {
     try {
-        const oldContent = getContentAtRevision(fileName, revisionIndex);
-        
+        const oldContent = await store.getContent(fileName, revisionId);
+        const label = await describeRevision(store, fileName, revisionId);
+
         // Create a temporary document for the old content
         const tempDoc = await vscode.workspace.openTextDocument({
             content: oldContent,
@@ -219,38 +218,40 @@ async function compareRevisions(fileName: string, revisionIndex: number, editor:
         await vscode.commands.executeCommand('vscode.diff',
             tempDoc.uri,
             editor.document.uri,
-            `Revision ${revisionIndex} ↔ Current`
+            `${label} ↔ Current`
         );
     } catch (error: unknown) {
         handleError(error, 'comparing revisions');
     }
 }
 
-async function restoreRevision(fileName: string, revisionIndex: number, editor: vscode.TextEditor) {
+async function restoreRevision(store: RevisionStore, fileName: string, revisionId: string, editor: vscode.TextEditor) {
     try {
-        const content = getContentAtRevision(fileName, revisionIndex);
-        
+        const content = await store.getContent(fileName, revisionId);
+        const label = await describeRevision(store, fileName, revisionId);
+
         // new tab
         const doc = await vscode.workspace.openTextDocument({
             content: content,
             language: editor.document.languageId
         });
-        
+
         // Show  in  new tab
         await vscode.window.showTextDocument(doc, {
             viewColumn: vscode.ViewColumn.Beside,
             preview: false
         });
-        
-        vscode.window.showInformationMessage(`Revision ${revisionIndex} opened in new tab`);
+
+        vscode.window.showInformationMessage(`${label} opened in new tab`);
     } catch (error: unknown) {
         handleError(error, 'restoring revision');
     }
 }
 
-async function restoreRevisionInplace(fileName: string, revisionIndex: number, editor: vscode.TextEditor) {
+async function restoreRevisionInplace(store: RevisionStore, fileName: string, revisionId: string, editor: vscode.TextEditor) {
     try {
-        const content = getContentAtRevision(fileName, revisionIndex);
+        const content = await store.getContent(fileName, revisionId);
+        const label = await describeRevision(store, fileName, revisionId);
         await editor.edit(editBuilder => {
             const fullRange = new vscode.Range(
                 editor.document.positionAt(0),
@@ -258,19 +259,17 @@ async function restoreRevisionInplace(fileName: string, revisionIndex: number, e
             );
             editBuilder.replace(fullRange, content);
         });
-        vscode.window.showInformationMessage(`Restored to revision ${revisionIndex} in current tab`);
+        vscode.window.showInformationMessage(`Restored to ${label} in current tab`);
     } catch (error: unknown) {
         handleError(error, 'restoring revision in-place');
     }
 }
 
-async function renameRevision(fileName: string, revisionIndex: number, name: string, context: vscode.ExtensionContext, panel: vscode.WebviewPanel) {
+async function renameRevision(store: RevisionStore, fileName: string, revisionId: string, name: string, panel: vscode.WebviewPanel) {
     try {
-        if (globalRevisions[fileName] && globalRevisions[fileName].revisions[revisionIndex]) {
-            globalRevisions[fileName].revisions[revisionIndex].name = name || undefined;
-            await updateGlobalState(context);
+        if (await store.rename(fileName, revisionId, name)) {
             // Refresh the WebView to show updated name
-            panel.webview.html = getWebviewContent(fileName, globalRevisions[fileName]);
+            panel.webview.html = getWebviewContent(fileName, await store.list(fileName));
             vscode.window.showInformationMessage(`Revision renamed successfully`);
         }
     } catch (error: unknown) {
@@ -278,21 +277,7 @@ async function renameRevision(fileName: string, revisionIndex: number, name: str
     }
 }
 
-function getContentAtRevision(fileName: string, revisionIndex: number): string {
-    if (revisionIndex < 0) {
-        return globalRevisions[fileName].baseContent;
-    }
-
-    let content = globalRevisions[fileName].baseContent;
-    for (let i = 0; i <= revisionIndex; i++) {
-        const patches = dmp.patch_fromText(globalRevisions[fileName].revisions[i].diff);
-        const [patchedText, _] = dmp.patch_apply(patches, content);
-        content = patchedText;
-    }
-    return content;
-}
-
-function getWebviewContent(fileName: string, fileRevisions: { baseContent: string; revisions: Revision[] }): string {
+function getWebviewContent(fileName: string, revisions: Revision[]): string {
     return `
         <!DOCTYPE html>
         <html lang="en">
@@ -325,35 +310,7 @@ function getWebviewContent(fileName: string, fileRevisions: { baseContent: strin
                     </button>
 
                     <div class="space-y-4">
-                        <div class="bg-gray-50 dark:bg-gray-600 rounded-lg p-4 animate-fade-in">
-                            <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between">
-                                <div class="flex items-center mb-3 sm:mb-0">
-                                    <span class="text-lg font-semibold text-gray-700 dark:text-gray-200">Base Version</span>
-                                </div>
-                                <div class="flex flex-wrap gap-2">
-                                    <button 
-                                        onclick="sendMessage('compare', -1)"
-                                        class="bg-blue-500 hover:bg-blue-600 text-white px-3 py-1.5 rounded-md text-sm font-medium transition duration-200 ease-in-out"
-                                    >
-                                        Compare
-                                    </button>
-                                    <button 
-                                        onclick="sendMessage('restore', -1)"
-                                        class="bg-green-500 hover:bg-green-600 text-white px-3 py-1.5 rounded-md text-sm font-medium transition duration-200 ease-in-out"
-                                    >
-                                        Open New Tab
-                                    </button>
-                                    <button 
-                                        onclick="sendMessage('restoreInplace', -1)"
-                                        class="bg-purple-500 hover:bg-purple-600 text-white px-3 py-1.5 rounded-md text-sm font-medium transition duration-200 ease-in-out"
-                                    >
-                                        Restore Here
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-
-                        ${fileRevisions.revisions.map((revision, index) => `
+                        ${revisions.map((revision, index) => `
                             <div class="bg-gray-50 dark:bg-gray-600 rounded-lg p-4 animate-fade-in" style="animation-delay: ${index * 50}ms">
                                 <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between">
                                     <div class="flex flex-col mb-3 sm:mb-0">
@@ -376,6 +333,7 @@ function getWebviewContent(fileName: string, fileRevisions: { baseContent: strin
                                             <input
                                                 type="text"
                                                 id="name-input-${index}"
+                                                data-revision-id="${revision.id}"
                                                 class="px-2 py-1 text-sm border rounded dark:bg-gray-700 dark:border-gray-500 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
                                                 placeholder="Enter revision name"
                                                 onkeydown="handleRenameKeydown(event, ${index})"
@@ -399,19 +357,19 @@ function getWebviewContent(fileName: string, fileRevisions: { baseContent: strin
                                     </div>
                                     <div class="flex flex-wrap gap-2">
                                         <button
-                                            onclick="sendMessage('compare', ${index})"
+                                            onclick="sendMessage('compare', '${revision.id}')"
                                             class="bg-blue-500 hover:bg-blue-600 text-white px-3 py-1.5 rounded-md text-sm font-medium transition duration-200 ease-in-out"
                                         >
                                             Compare
                                         </button>
                                         <button
-                                            onclick="sendMessage('restore', ${index})"
+                                            onclick="sendMessage('restore', '${revision.id}')"
                                             class="bg-green-500 hover:bg-green-600 text-white px-3 py-1.5 rounded-md text-sm font-medium transition duration-200 ease-in-out"
                                         >
                                             Open New Tab
                                         </button>
                                         <button
-                                            onclick="sendMessage('restoreInplace', ${index})"
+                                            onclick="sendMessage('restoreInplace', '${revision.id}')"
                                             class="bg-purple-500 hover:bg-purple-600 text-white px-3 py-1.5 rounded-md text-sm font-medium transition duration-200 ease-in-out"
                                         >
                                             Restore Here
@@ -426,8 +384,8 @@ function getWebviewContent(fileName: string, fileRevisions: { baseContent: strin
 
             <script>
                 const vscode = acquireVsCodeApi();
-                function sendMessage(command, revisionIndex, name) {
-                    vscode.postMessage({ command: command, revisionIndex: revisionIndex, name: name });
+                function sendMessage(command, revisionId, name) {
+                    vscode.postMessage({ command: command, revisionId: revisionId, name: name });
                 }
 
                 function startRename(index, currentName) {
@@ -449,7 +407,7 @@ function getWebviewContent(fileName: string, fileRevisions: { baseContent: strin
                 function saveRename(index) {
                     const input = document.getElementById('name-input-' + index);
                     const name = input.value.trim();
-                    sendMessage('rename', index, name);
+                    sendMessage('rename', input.dataset.revisionId, name);
                 }
 
                 function handleRenameKeydown(event, index) {
@@ -471,37 +429,6 @@ function getWebviewContent(fileName: string, fileRevisions: { baseContent: strin
         </body>
         </html>
     `;
-}
-
-function cleanupOldRevisions(days: number): number {
-    const cutoffTime = Date.now() - (days * 24 * 60 * 60 * 1000);
-    let totalCleaned = 0;
-
-    for (const fileName in globalRevisions) {
-        const fileRevisions = globalRevisions[fileName];
-        const originalLength = fileRevisions.revisions.length;
-        fileRevisions.revisions = fileRevisions.revisions.filter(revision => revision.timestamp > cutoffTime);
-        totalCleaned += originalLength - fileRevisions.revisions.length;
-
-        if (fileRevisions.revisions.length === 0) {
-            delete globalRevisions[fileName];
-        }
-    }
-
-    return totalCleaned;
-}
-
-function trimRevisionsToMax() {
-    const maxRevisions = getMaxRevisionsPerFile();
-    for (const fileName in globalRevisions) {
-        if (globalRevisions[fileName].revisions.length > maxRevisions) {
-            globalRevisions[fileName].revisions = globalRevisions[fileName].revisions.slice(-maxRevisions);
-        }
-    }
-}
-
-async function updateGlobalState(context: vscode.ExtensionContext) {
-    return context.globalState.update('revisions', globalRevisions);
 }
 
 export function deactivate() {}
