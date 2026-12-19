@@ -44,11 +44,14 @@ suite('Extension', () => {
         const filePath = path.join(dir, name);
         await fs.writeFile(filePath, '');
         const document = await vscode.workspace.openTextDocument(filePath);
-        const editor = await vscode.window.showTextDocument(document);
+        await vscode.window.showTextDocument(document, { preview: false });
         return {
             fileName: document.fileName,
             editAndSave: async (text: string) => {
-                await editor.edit(builder => builder.insert(new vscode.Position(0, 0), text));
+                // Edit the document, not an editor: the editor may have been replaced by another file.
+                const edit = new vscode.WorkspaceEdit();
+                edit.insert(document.uri, new vscode.Position(0, 0), text);
+                assert.strictEqual(await vscode.workspace.applyEdit(edit), true, 'the file could not be edited');
                 assert.strictEqual(await document.save(), true, 'the file could not be saved');
             }
         };
