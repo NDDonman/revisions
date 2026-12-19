@@ -64,9 +64,9 @@
     "@types/vscode": "~1.93.0",
     "@typescript-eslint/eslint-plugin": "^8.31.1",
     "@typescript-eslint/parser": "^8.31.1",
-    "@vscode/test-cli": "^0.0.10",
+    "@vscode/test-cli": "^0.0.16",
     "@vscode/test-electron": "^2.4.1",
-    "@vscode/vsce": "^3.2.1",
+    "@vscode/vsce": "^4.1.1",
     "eslint": "^9.19.0",
     "ts-loader": "^9.5.2",
     "typescript": "^5.7.3",
@@ -87,5 +87,20 @@
     "versioning",
     "code snapshot"
   ],
-  "license": "MIT"
+  "license": "MIT",
+  "overrides": {
+    "glob": "^14.0.6",
+    "@vscode/test-cli": {
+      "minimatch": "^11.0.8"
+    },
+    "@vscode/vsce": {
+      "minimatch": "^11.0.8"
+    },
+    "mocha": {
+      "minimatch": "^11.0.8"
+    },
+    "test-exclude": {
+      "minimatch": "^11.0.8"
+    }
+  }
 }
