@@ -2,6 +2,23 @@
 
 All notable changes to the "revisions" extension will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- Compare any two revisions of a file with the new "Compare With…" action.
+- Delete a single revision from the history panel.
+- `revisions.autoSnapshotOnSave` setting to turn snapshots on save off.
+- `revisions.exclude` setting: glob patterns of files that are not snapshotted on save. `node_modules` and `.git` are excluded by default.
+- `revisions.retentionDays` setting to remove old revisions automatically.
+
+### Changed
+
+- "Restore Here" asks for confirmation before replacing the file's content, and works even if the file's editor was closed after the history panel was opened.
+- Comparing shows the revision as a read-only document instead of an untitled, editable one.
+- The history panel updates when a snapshot is taken, renamed, deleted or cleaned up. Opening the history of a file whose panel is already open brings that panel forward.
+- A note in the status bar says when a file was not snapshotted because it is larger than 1 MB.
+
 ## [0.6.0] - 2026-12-19
 
 ### Fixed

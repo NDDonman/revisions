@@ -7,10 +7,11 @@ Revisions keeps a history of your files as you work, so you can name a checkpoin
 - **Automatic snapshots**: a snapshot is taken every time you save a file that has changed.
 - **Named snapshots**: take a snapshot yourself at any time and give it a name, such as "Before refactoring".
 - **View history**: see every revision of a file, with its name and time.
-- **Compare**: open a diff between any revision and the current file.
+- **Compare**: open a diff between any revision and the current file, or between any two revisions.
 - **Restore**: open a revision in a new tab, or put it back into the current editor.
 - **Rename**: name or rename any revision from the history panel.
-- **Clean up**: remove revisions older than a number of days.
+- **Delete**: remove a single revision you no longer need.
+- **Clean up**: remove revisions older than a number of days, by hand or automatically.
 
 ## Installation
 
@@ -39,15 +40,17 @@ All commands are in the command palette (Ctrl+Shift+P or Cmd+Shift+P on macOS).
 
 1. Open the file.
 2. Run **Revisions: View History**.
-3. A panel opens beside the editor listing the file's revisions, oldest first.
+3. A panel opens beside the editor listing the file's revisions, oldest first. It updates as new snapshots are taken.
 
 Each revision in the panel has these actions:
 
 | Action | What it does |
 |---|---|
 | **Compare** | Opens a diff between that revision and the current file |
+| **Compare With…** | Lets you pick another revision and opens a diff between the two |
 | **Open New Tab** | Opens the revision's content in a new, unsaved tab |
-| **Restore Here** | Replaces the content of the editor with the revision. The file is not saved until you save it, and the change can be undone |
+| **Restore Here** | Replaces the content of the file with the revision, after asking you to confirm. The file is not saved until you save it, and the change can be undone |
+| **Delete** | Removes that revision, after asking you to confirm. This cannot be undone |
 | Pencil icon | Names or renames the revision. Save an empty name to remove it |
 
 ### Cleaning up old revisions
@@ -60,10 +63,13 @@ Each revision in the panel has these actions:
 | Setting | Default | Description |
 |---|---|---|
 | `revisions.maxRevisionsPerFile` | `50` | Maximum number of revisions kept per file (1 to 1000). When the limit is reached, the oldest revisions are removed |
+| `revisions.autoSnapshotOnSave` | `true` | Take a snapshot every time a file is saved. When off, snapshots are only taken with **Revisions: Create Snapshot** |
+| `revisions.exclude` | `["**/node_modules/**", "**/.git/**"]` | Glob patterns of files that are not snapshotted on save. You can still snapshot them with **Revisions: Create Snapshot** |
+| `revisions.retentionDays` | `0` | Automatically remove revisions older than this many days, when VS Code starts and when settings change. `0` keeps revisions until the per-file limit is reached |
 
 ## Good to know
 
-- Files larger than 1 MB are not snapshotted.
+- Files larger than 1 MB are not snapshotted. A note in the status bar tells you when a save was skipped for this reason.
 - Revisions are stored on your machine, in the extension's storage folder inside your VS Code user data. Nothing is sent anywhere.
 - History is kept per file path. A file that is renamed or moved starts a new history.
 - Each revision is a complete, compressed copy of the file whose integrity is checked whenever it is read.

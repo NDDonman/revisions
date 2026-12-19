@@ -150,6 +150,26 @@ export class RevisionStore {
         });
     }
 
+    /** Removes one revision. Returns false if it does not exist. */
+    delete(filePath: string, revisionId: string): Promise<boolean> {
+        return this.enqueue(async () => {
+            const dir = this.dirFor(filePath);
+            const index = await this.readIndex(dir, filePath);
+            const kept = index.revisions.filter(candidate => candidate.id !== revisionId);
+            if (kept.length === index.revisions.length) {
+                return false;
+            }
+            if (kept.length === 0) {
+                await fs.rm(dir, { recursive: true, force: true });
+                return true;
+            }
+            index.revisions = kept;
+            await this.writeIndex(dir, index);
+            await this.removeUnusedBlobs(dir, index);
+            return true;
+        });
+    }
+
     /** Keeps only the newest `maxRevisions` revisions of every file. Returns how many were removed. */
     trimAll(maxRevisions: number): Promise<number> {
         const keep = Math.max(maxRevisions, 1);
