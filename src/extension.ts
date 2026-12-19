@@ -1,6 +1,8 @@
+import * as crypto from 'crypto';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { getMaxRevisionsPerFile, onConfigChange } from './configuration';
+import { getHistoryHtml } from './historyView';
 import { LegacyFileRevisions, migrateLegacyRevisions } from './legacyMigration';
 import { Revision, RevisionStore } from './revisionStore';
 
@@ -12,19 +14,11 @@ type WebViewMessage = {
 
 const MAX_FILE_SIZE = 1024 * 1024; // 1MB this is the max limit for revision file updates will come in version 6.0 for bigger file size
 
+// How long the status bar confirms a snapshot taken on save.
+const STATUS_MESSAGE_MS = 3000;
+
 // Where revisions were kept up to version 0.5.1, before they moved to files on disk.
 const LEGACY_STATE_KEY = 'revisions';
-
-// Helper function to escape HTML entities and prevent XSS
-function escapeHtml(unsafe: string): string {
-    return unsafe
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#039;')
-        .replace(/\\/g, '&#92;');
-}
 
 function handleError(error: unknown, context: string): void {
     console.error(`Error in ${context}:`, error);
@@ -79,10 +73,12 @@ export async function activate(context: vscode.ExtensionContext) {
                 'Revisions History',
                 vscode.ViewColumn.Beside,
                 {
-                    enableScripts: true
+                    enableScripts: true,
+                    // The panel is self-contained: it loads nothing from disk or the network.
+                    localResourceRoots: []
                 }
             );
-            panel.webview.html = getWebviewContent(fileName, revisions);
+            panel.webview.html = renderHistory(fileName, revisions);
             panel.webview.onDidReceiveMessage(
                 message => handleWebviewMessage(message, fileName, editor, panel, store),
                 undefined,
@@ -158,14 +154,21 @@ async function createSnapshotForFile(document: vscode.TextDocument, store: Revis
             maxRevisions: getMaxRevisionsPerFile()
         });
 
-        if (created) {
-            vscode.window.showInformationMessage(`Snapshot created for ${fileName}`);
-        } else if (options.manual) {
-            vscode.window.showInformationMessage('No changes since the last snapshot');
+        if (options.manual) {
+            // An explicit request gets an explicit answer.
+            vscode.window.showInformationMessage(created ? `Snapshot created for ${path.basename(fileName)}` : 'No changes since the last snapshot');
+        } else if (created) {
+            // Snapshots taken on save stay out of the way: a brief note in the status bar.
+            vscode.window.setStatusBarMessage(`$(history) Snapshot saved: ${path.basename(fileName)}`, STATUS_MESSAGE_MS);
         }
     } catch (error: unknown) {
         handleError(error, 'creating snapshot');
     }
+}
+
+/** Builds the history panel with a fresh nonce for its content security policy. */
+function renderHistory(fileName: string, revisions: Revision[]): string {
+    return getHistoryHtml(fileName, revisions, crypto.randomBytes(16).toString('hex'));
 }
 
 function handleWebviewMessage(message: WebViewMessage, fileName: string, editor: vscode.TextEditor, panel: vscode.WebviewPanel, store: RevisionStore) {
@@ -269,166 +272,12 @@ async function renameRevision(store: RevisionStore, fileName: string, revisionId
     try {
         if (await store.rename(fileName, revisionId, name)) {
             // Refresh the WebView to show updated name
-            panel.webview.html = getWebviewContent(fileName, await store.list(fileName));
+            panel.webview.html = renderHistory(fileName, await store.list(fileName));
             vscode.window.showInformationMessage(`Revision renamed successfully`);
         }
     } catch (error: unknown) {
         handleError(error, 'renaming revision');
     }
-}
-
-function getWebviewContent(fileName: string, revisions: Revision[]): string {
-    return `
-        <!DOCTYPE html>
-        <html lang="en">
-        <head>
-            <meta charset="UTF-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <title>Revisions History</title>
-            <script src="https://cdn.tailwindcss.com"></script>
-            <style>
-                @keyframes fadeIn {
-                    from { opacity: 0; transform: translateY(-10px); }
-                    to { opacity: 1; transform: translateY(0); }
-                }
-                .animate-fade-in {
-                    animation: fadeIn 0.3s ease-out forwards;
-                }
-            </style>
-        </head>
-        <body class="bg-gray-50 dark:bg-gray-800 p-4 min-h-screen">
-            <div class="max-w-4xl mx-auto">
-                <div class="bg-white dark:bg-gray-700 rounded-lg shadow-lg p-6 mb-6">
-                    <h1 class="text-2xl font-bold mb-4 text-gray-800 dark:text-white">
-                        Revisions for ${fileName.split('/').pop()}
-                    </h1>
-                    <button 
-                        onclick="sendMessage('cleanup')"
-                        class="mb-6 bg-red-500 hover:bg-red-600 text-white font-semibold py-2 px-4 rounded-lg transition duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-opacity-50"
-                    >
-                        Clean Up Old Revisions
-                    </button>
-
-                    <div class="space-y-4">
-                        ${revisions.map((revision, index) => `
-                            <div class="bg-gray-50 dark:bg-gray-600 rounded-lg p-4 animate-fade-in" style="animation-delay: ${index * 50}ms">
-                                <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between">
-                                    <div class="flex flex-col mb-3 sm:mb-0">
-                                        <div class="flex items-center gap-2" id="name-display-${index}">
-                                            <span class="text-lg font-semibold text-gray-700 dark:text-gray-200">
-                                                ${revision.name ? escapeHtml(revision.name) : `Revision ${index + 1}`}
-                                            </span>
-                                            ${revision.name ? `<span class="text-xs text-gray-400 dark:text-gray-400">(#${index + 1})</span>` : ''}
-                                            <button
-                                                onclick="startRename(${index}, '${escapeHtml(revision.name || '')}')"
-                                                class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 p-1 rounded transition duration-200"
-                                                title="Rename revision"
-                                            >
-                                                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
-                                                </svg>
-                                            </button>
-                                        </div>
-                                        <div class="hidden items-center gap-2" id="name-edit-${index}">
-                                            <input
-                                                type="text"
-                                                id="name-input-${index}"
-                                                data-revision-id="${revision.id}"
-                                                class="px-2 py-1 text-sm border rounded dark:bg-gray-700 dark:border-gray-500 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-                                                placeholder="Enter revision name"
-                                                onkeydown="handleRenameKeydown(event, ${index})"
-                                            />
-                                            <button
-                                                onclick="saveRename(${index})"
-                                                class="bg-blue-500 hover:bg-blue-600 text-white px-2 py-1 rounded text-xs font-medium transition duration-200"
-                                            >
-                                                Save
-                                            </button>
-                                            <button
-                                                onclick="cancelRename(${index})"
-                                                class="bg-gray-300 hover:bg-gray-400 dark:bg-gray-500 dark:hover:bg-gray-400 text-gray-700 dark:text-white px-2 py-1 rounded text-xs font-medium transition duration-200"
-                                            >
-                                                Cancel
-                                            </button>
-                                        </div>
-                                        <span class="text-sm text-gray-500 dark:text-gray-300">
-                                            ${new Date(revision.timestamp).toLocaleString()}
-                                        </span>
-                                    </div>
-                                    <div class="flex flex-wrap gap-2">
-                                        <button
-                                            onclick="sendMessage('compare', '${revision.id}')"
-                                            class="bg-blue-500 hover:bg-blue-600 text-white px-3 py-1.5 rounded-md text-sm font-medium transition duration-200 ease-in-out"
-                                        >
-                                            Compare
-                                        </button>
-                                        <button
-                                            onclick="sendMessage('restore', '${revision.id}')"
-                                            class="bg-green-500 hover:bg-green-600 text-white px-3 py-1.5 rounded-md text-sm font-medium transition duration-200 ease-in-out"
-                                        >
-                                            Open New Tab
-                                        </button>
-                                        <button
-                                            onclick="sendMessage('restoreInplace', '${revision.id}')"
-                                            class="bg-purple-500 hover:bg-purple-600 text-white px-3 py-1.5 rounded-md text-sm font-medium transition duration-200 ease-in-out"
-                                        >
-                                            Restore Here
-                                        </button>
-                                    </div>
-                                </div>
-                            </div>
-                        `).join('')}
-                    </div>
-                </div>
-            </div>
-
-            <script>
-                const vscode = acquireVsCodeApi();
-                function sendMessage(command, revisionId, name) {
-                    vscode.postMessage({ command: command, revisionId: revisionId, name: name });
-                }
-
-                function startRename(index, currentName) {
-                    document.getElementById('name-display-' + index).classList.add('hidden');
-                    document.getElementById('name-edit-' + index).classList.remove('hidden');
-                    document.getElementById('name-edit-' + index).classList.add('flex');
-                    const input = document.getElementById('name-input-' + index);
-                    input.value = currentName;
-                    input.focus();
-                    input.select();
-                }
-
-                function cancelRename(index) {
-                    document.getElementById('name-display-' + index).classList.remove('hidden');
-                    document.getElementById('name-edit-' + index).classList.add('hidden');
-                    document.getElementById('name-edit-' + index).classList.remove('flex');
-                }
-
-                function saveRename(index) {
-                    const input = document.getElementById('name-input-' + index);
-                    const name = input.value.trim();
-                    sendMessage('rename', input.dataset.revisionId, name);
-                }
-
-                function handleRenameKeydown(event, index) {
-                    if (event.key === 'Enter') {
-                        event.preventDefault();
-                        saveRename(index);
-                    } else if (event.key === 'Escape') {
-                        event.preventDefault();
-                        cancelRename(index);
-                    }
-                }
-
-                // Support for dark mode
-                const isDarkMode = document.body.classList.contains('vscode-dark');
-                if (isDarkMode) {
-                    document.body.classList.add('dark');
-                }
-            </script>
-        </body>
-        </html>
-    `;
 }
 
 export function deactivate() {}

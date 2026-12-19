@@ -13,9 +13,7 @@
     "AI"
   ],
   "activationEvents": [
-    "onCommand:revisions.createSnapshot",
-    "onCommand:revisions.viewHistory",
-    "onCommand:revisions.cleanupRevisions"
+    "onStartupFinished"
   ],
   "main": "./dist/extension.js",
   "contributes": {
